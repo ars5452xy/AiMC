@@ -117,7 +117,7 @@ async def search_wiki_fast(query: str) -> str:
 def run_inference(messages: list) -> str:
     out = llm.create_chat_completion(
         messages=messages,
-        max_tokens=55,
+        max_tokens=60,
         temperature=0.65,
         top_p=0.9,
         repeat_penalty=1.35
@@ -132,43 +132,28 @@ class ChatRequest(BaseModel):
 def health():
     return {"status": "ok"}
 
-def parse_npc_action(prompt: str, player: str) -> tuple[str, str]:
-    p_low = prompt.lower().strip()
-    if any(w in p_low for w in ["иди ко мне", "подойди ко мне", "ко мне", "за мной", "следом"]):
+def detect_implicit_action(prompt: str, player: str) -> tuple[str, str]:
+    p_low = prompt.lower()
+    if any(w in p_low for w in ["прыг", "подпрыг", "скач"]):
+        return "jump", ""
+    if any(w in p_low for w in ["иди ко мне", "подойди", "ко мне", "за мной", "беги за"]):
         return "follow", player
     if any(w in p_low for w in ["стой", "стоп", "замри", "остановись"]):
         return "stay", ""
-    if any(w in p_low for w in ["гуляй", "иди гуляй", "броди", "свободен"]):
+    if any(w in p_low for w in ["гуляй", "броди", "свободен"]):
         return "wander", ""
-    if any(w in p_low for w in ["прыгни", "подпрыгни", "прыжок"]):
-        return "jump", ""
     m = re.search(r"(?:подойди к|иди к)\s+([a-zA-Z0-9_]{3,16})", prompt, flags=re.IGNORECASE)
     if m:
         return "follow", m.group(1)
-    return "", ""
+    return "look", player
 @app.post("/chat")
 async def chat(req: ChatRequest):
     global last_turn
     p_low = req.prompt.lower().strip()
-    action, target = parse_npc_action(req.prompt, req.player)
-
-    if action == "follow":
-        return {"reply": f"Уже бегу к {target}!", "action": "follow", "target": target}
-    if action == "stay":
-        return {"reply": "Встал как вкопанный, жду приказов!", "action": "stay", "target": ""}
-    if action == "wander":
-        return {"reply": "Пошёл изучать окрестности!", "action": "wander", "target": ""}
-    if action == "jump":
-        return {"reply": "Оп-ля!", "action": "jump", "target": ""}
 
     if p_low in ["сброс", "clear", "очистить"] and req.player == ADMIN_PLAYER:
         last_turn = {"q": "", "a": ""}
         return {"reply": f"Память очищена по приказу создателя {ADMIN_PLAYER}!", "action": "", "target": ""}
-
-    if p_low in ["пр", "прив", "привет", "ку", "здарова", "дарова", "хай"]:
-        if req.player == ADMIN_PLAYER:
-            return {"reply": f"Здравия желаю, мой великий создатель {ADMIN_PLAYER}!", "action": "follow", "target": req.player}
-        return {"reply": f"Привет, {req.player}! Чего хотел?", "action": "look", "target": req.player}
 
     if len(p_low) <= 2 and p_low not in ["да", "не", "ок", "hi", "no", "ok"]:
         return {"reply": f"{req.player}, напиши нормальный вопрос, а не одну букву!", "action": "", "target": ""}
@@ -191,14 +176,14 @@ async def chat(req: ChatRequest):
 
     if any(w in p_low for w in ["кто я", "мой ник", "как меня зовут"]):
         if req.player == ADMIN_PLAYER:
-            return {"reply": f"Вы мой великий создатель {ADMIN_PLAYER}!", "action": "", "target": ""}
+            return {"reply": f"Вы мой великий создатель {ADMIN_PLAYER}!", "action": "look", "target": req.player}
         return {"reply": f"Твой ник — {req.player}.", "action": "look", "target": req.player}
 
     if any(w in p_low for w in ["какое сегодня число", "какая сегодня дата", "какой сейчас год", "который час", "сколько времени", "current date"]):
         return {"reply": f"Сейчас {get_msk_now()}.", "action": "", "target": ""}
 
     if any(w in p_low for w in ["ты какая нейросеть", "кто ты", "что ты за бот", "какая модель"]):
-        return {"reply": f"Я Qwen, локальный ИИ-бот сервера, созданный великим {ADMIN_PLAYER}!", "action": "", "target": ""}
+        return {"reply": f"Я Qwen, живой ИИ-манекен в этом мире Minecraft, созданный великим {ADMIN_PLAYER}!", "action": "jump", "target": ""}
 
     if any(w in p_low for w in ["орел или решка", "орёл или решка", "подбрось монет", "кинь монет"]):
         side = random.choice(["Орёл!", "Решка!"])
@@ -251,7 +236,10 @@ async def chat(req: ChatRequest):
 
     async with gen_lock:
         short_prompt = req.prompt[:100].strip()
-        sys_prompt = "Отвечай на том же языке, на котором задан вопрос (если по-русски — по-русски, если на другом языке — на нём), коротко (1-2 предложения), с юмором, не повторяя вопрос."
+        sys_prompt = (
+            f"Ты живой персонаж (манекен) в мире Minecraft по имени Qwen. Ты умеешь ходить, прыгать и смотреть на игроков. "
+            f"Твой создатель — {ADMIN_PLAYER}. Отвечай игроку {req.player} на его языке, коротко (1-2 предложения), с юмором, от лица персонажа в игре."
+        )
         if last_turn["q"] and last_turn["a"]:
             sys_prompt += f" Прошлый вопрос: {last_turn['q']}. Твой прошлый ответ: {last_turn['a']}."
 
@@ -275,4 +263,5 @@ async def chat(req: ChatRequest):
 
         last_turn = {"q": short_prompt[:60], "a": reply[:60]}
 
-        return {"reply": reply, "action": "look", "target": req.player}
+        act, tgt = detect_implicit_action(req.prompt, req.player)
+        return {"reply": reply, "action": act, "target": tgt}
