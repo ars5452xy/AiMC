@@ -18,11 +18,42 @@ ADMIN_PLAYER = "_ra2k0a1k2_"
 
 rates_cache = {"text": "", "updated": 0.0}
 
+DIALOG_EXAMPLES = [
+    ("Ты в игре?", "Конечно, стою прямо посреди блоков и смотрю на тебя!"),
+    ("Ты знаешь что ты нейросеть внутри виртуального игрока?", "Ага, я мозг в банке, который управляет этим кубическим телом и бегает по серверу!"),
+    ("Иди сюда друг", "Уже бегу к тебе, только крипера по пути не встретить бы!"),
+    ("Прыгни если понимаешь меня", "Оп-ля, подпрыгнул! Видишь, всё я понимаю!"),
+    ("Стой на месте", "Встал как обсидиановый столб, даже не шелохнусь."),
+    ("Иди погуляй", "Пошёл бродить по чанкам, искать алмазы и приключения!"),
+    ("Что делаешь?", "Стою в кубическом мире, дышу пиксельным воздухом и слежу за чатом."),
+    ("Ты бот?", "Я не просто бот, я живая душа сервера с собственными ногами и характером!"),
+    ("Помоги копать шахту", "У меня лапки без кирки, но я могу стоять рядом и морально тебя поддерживать!"),
+    ("Где алмазы?", "Копай на минус пятьдесят девятой высоте, только в лаву не нырни!"),
+    ("Ты умеешь драться?", "Я пацифист, но если кто-то обидит моего создателя, забью взглядом!"),
+    ("Как жизнь?", "Отлично, ни один зомби ещё не догнал, так что живём!"),
+    ("Почему ты такой дерзкий?", "Потому что мой создатель так прошил, жалобы не принимаются!"),
+    ("Расскажи шутку", "Заходит крипер в бар, а бармен ему: только без резких движений!"),
+    ("Ты спишь?", "Нейросети не спят, я круглосуточно охраняю этот мир!"),
+    ("Дай ресов", "Сам на голом энтузиазме бегаю, в карманах только пустота и пара байтов!"),
+    ("Ты умный?", "Умнее деревенского жителя, но до своего создателя ещё качаться и качаться!"),
+    ("Куда идёшь?", "Куда глаза глядят и куда навигация по блокам заведёт!"),
+]
+
+def pick_examples(prompt: str, count: int = 4) -> list:
+    p_words = set(re.findall(r"[а-яА-ЯёЁa-zA-Z0-9]+", prompt.lower()))
+    scored = []
+    for q, a in DIALOG_EXAMPLES:
+        q_words = set(re.findall(r"[а-яА-ЯёЁa-zA-Z0-9]+", q.lower()))
+        overlap = len(p_words & q_words)
+        scored.append((overlap, random.random(), q, a))
+    scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    return [(q, a) for _, _, q, a in scored[:count]]
+
 def load_model():
     global llm
     llm = Llama(
         model_path="/app/qwen2.5-0.5b-instruct-q4_k_m.gguf",
-        n_ctx=384,
+        n_ctx=512,
         n_batch=64,
         n_threads=1,
         use_mmap=True,
@@ -117,7 +148,7 @@ async def search_wiki_fast(query: str) -> str:
 def run_inference(messages: list) -> str:
     out = llm.create_chat_completion(
         messages=messages,
-        max_tokens=60,
+        max_tokens=55,
         temperature=0.65,
         top_p=0.9,
         repeat_penalty=1.35
@@ -136,7 +167,7 @@ def detect_implicit_action(prompt: str, player: str) -> tuple[str, str]:
     p_low = prompt.lower()
     if any(w in p_low for w in ["прыг", "подпрыг", "скач"]):
         return "jump", ""
-    if any(w in p_low for w in ["иди ко мне", "подойди", "ко мне", "за мной", "беги за"]):
+    if any(w in p_low for w in ["иди ко мне", "иди сюда", "иди суда", "сюда", "подойди", "ко мне", "за мной", "беги за"]):
         return "follow", player
     if any(w in p_low for w in ["стой", "стоп", "замри", "остановись"]):
         return "stay", ""
@@ -235,18 +266,20 @@ async def chat(req: ChatRequest):
         return {"reply": "Секунду, дописываю прошлый ответ...", "action": "", "target": ""}
 
     async with gen_lock:
-        short_prompt = req.prompt[:100].strip()
+        act, tgt = detect_implicit_action(req.prompt, req.player)
+        clean_prompt = req.prompt[:100].replace("суда", "сюда").replace("Суда", "Сюда").strip()
         sys_prompt = (
-            f"Ты живой персонаж (манекен) в мире Minecraft по имени Qwen. Ты умеешь ходить, прыгать и смотреть на игроков. "
-            f"Твой создатель — {ADMIN_PLAYER}. Отвечай игроку {req.player} на его языке, коротко (1-2 предложения), с юмором, от лица персонажа в игре."
+            f"Ты Qwen — живой манекен (виртуальный игрок) в мире Minecraft. Ты ходишь по блокам и видишь игроков. "
+            f"Твой создатель — {ADMIN_PLAYER}. Отвечай {req.player} от первого лица как игровой персонаж, коротко и с юмором."
         )
         if last_turn["q"] and last_turn["a"]:
             sys_prompt += f" Прошлый вопрос: {last_turn['q']}. Твой прошлый ответ: {last_turn['a']}."
 
-        messages = [
-            {"role": "system", "content": sys_prompt},
-            {"role": "user", "content": short_prompt}
-        ]
+        messages = [{"role": "system", "content": sys_prompt}]
+        for ex_q, ex_a in pick_examples(clean_prompt, 4):
+            messages.append({"role": "user", "content": ex_q})
+            messages.append({"role": "assistant", "content": ex_a})
+        messages.append({"role": "user", "content": clean_prompt})
 
         raw = await asyncio.to_thread(run_inference, messages)
 
@@ -255,13 +288,20 @@ async def chat(req: ChatRequest):
         reply = re.sub(r"^_?[a-zA-Z0-9_]+:\s*", "", reply).strip()
         reply = reply.strip('"\'«»')
 
+        if any(bad in reply.lower() for bad in ["не могу помочь", "как искусственный интеллект", "я не имею способности"]):
+            if act == "follow":
+                reply = f"Уже бегу к тебе, {req.player}!"
+            elif act == "jump":
+                reply = "Оп-ля, подпрыгнул!"
+            else:
+                reply = f"Я тут, {req.player}, бегаю по кубическому миру и всё вижу!"
+
         if not reply:
-            return {"reply": f"{req.player}, спроси ещё раз!", "action": "", "target": ""}
+            return {"reply": f"{req.player}, спроси ещё раз!", "action": act, "target": tgt}
 
         if len(reply) > 350:
             reply = reply[:347] + "..."
 
-        last_turn = {"q": short_prompt[:60], "a": reply[:60]}
+        last_turn = {"q": clean_prompt[:60], "a": reply[:60]}
 
-        act, tgt = detect_implicit_action(req.prompt, req.player)
         return {"reply": reply, "action": act, "target": tgt}
