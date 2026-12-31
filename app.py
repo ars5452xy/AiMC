@@ -39,7 +39,7 @@ DIALOG_EXAMPLES = [
     ("Куда идёшь?", "Куда глаза глядят и куда навигация по блокам заведёт!"),
 ]
 
-def pick_examples(prompt: str, count: int = 4) -> list:
+def pick_examples(prompt: str, count: int = 2) -> list:
     p_words = set(re.findall(r"[а-яА-ЯёЁa-zA-Z0-9]+", prompt.lower()))
     scored = []
     for q, a in DIALOG_EXAMPLES:
@@ -53,7 +53,7 @@ def load_model():
     global llm
     llm = Llama(
         model_path="/app/qwen2.5-0.5b-instruct-q4_k_m.gguf",
-        n_ctx=512,
+        n_ctx=384,
         n_batch=64,
         n_threads=1,
         use_mmap=True,
@@ -78,7 +78,7 @@ async def get_currency_rates() -> str:
         return rates_cache["text"]
     try:
         url = "".join(["https://", "www.cbr-xml-daily", ".ru/daily_json.js"])
-        async with httpx.AsyncClient(timeout=1.5) as client:
+        async with httpx.AsyncClient(timeout=1.2) as client:
             r = await client.get(url)
             if r.status_code == 200:
                 v = r.json()["Valute"]
@@ -99,7 +99,7 @@ async def get_weather(city: str) -> str:
         if not clean_city:
             clean_city = "Moscow"
         url = "".join(["https://", "wttr", ".in/", urllib.parse.quote(clean_city), "?format=3&lang=ru"])
-        async with httpx.AsyncClient(timeout=1.5) as client:
+        async with httpx.AsyncClient(timeout=1.2) as client:
             r = await client.get(url, headers={"User-Agent": "curl/7.68.0"})
             if r.status_code == 200 and r.text.strip():
                 return f"Погода: {r.text.strip()}"
@@ -131,7 +131,7 @@ async def search_wiki_fast(query: str) -> str:
             "exsentences": 2,
             "format": "json"
         }
-        async with httpx.AsyncClient(timeout=1.5) as client:
+        async with httpx.AsyncClient(timeout=1.2) as client:
             r = await client.get(wiki_url, params=params, headers={"User-Agent": "MinecraftBot/1.0"})
             if r.status_code == 200:
                 pages = r.json().get("query", {}).get("pages", {})
@@ -148,7 +148,7 @@ async def search_wiki_fast(query: str) -> str:
 def run_inference(messages: list) -> str:
     out = llm.create_chat_completion(
         messages=messages,
-        max_tokens=55,
+        max_tokens=38,
         temperature=0.65,
         top_p=0.9,
         repeat_penalty=1.35
@@ -165,12 +165,12 @@ def health():
 
 def detect_implicit_action(prompt: str, player: str) -> tuple[str, str]:
     p_low = prompt.lower()
+    if any(w in p_low for w in ["стой", "стоп", "замри", "остановись", "перестань идти", "не иди", "отстань"]):
+        return "stay", ""
     if any(w in p_low for w in ["прыг", "подпрыг", "скач"]):
         return "jump", ""
-    if any(w in p_low for w in ["иди ко мне", "иди сюда", "иди суда", "сюда", "подойди", "ко мне", "за мной", "беги за"]):
+    if any(w in p_low for w in ["иди ко мне", "иди сюда", "иди суда", "сюда", "подойди", "ко мне", "за мной", "беги за", "follow"]):
         return "follow", player
-    if any(w in p_low for w in ["стой", "стоп", "замри", "остановись"]):
-        return "stay", ""
     if any(w in p_low for w in ["гуляй", "броди", "свободен"]):
         return "wander", ""
     m = re.search(r"(?:подойди к|иди к)\s+([a-zA-Z0-9_]{3,16})", prompt, flags=re.IGNORECASE)
@@ -267,16 +267,16 @@ async def chat(req: ChatRequest):
 
     async with gen_lock:
         act, tgt = detect_implicit_action(req.prompt, req.player)
-        clean_prompt = req.prompt[:100].replace("суда", "сюда").replace("Суда", "Сюда").strip()
+        clean_prompt = req.prompt[:80].replace("суда", "сюда").replace("Суда", "Сюда").strip()
         sys_prompt = (
-            f"Ты Qwen — живой манекен (виртуальный игрок) в мире Minecraft. Ты ходишь по блокам и видишь игроков. "
-            f"Твой создатель — {ADMIN_PLAYER}. Отвечай {req.player} от первого лица как игровой персонаж, коротко и с юмором."
+            f"Ты Qwen — живой манекен в Minecraft. Создатель: {ADMIN_PLAYER}. "
+            f"Отвечай {req.player} от первого лица коротко и с юмором."
         )
         if last_turn["q"] and last_turn["a"]:
-            sys_prompt += f" Прошлый вопрос: {last_turn['q']}. Твой прошлый ответ: {last_turn['a']}."
+            sys_prompt += f" Прошлое: {last_turn['q']} -> {last_turn['a']}."
 
         messages = [{"role": "system", "content": sys_prompt}]
-        for ex_q, ex_a in pick_examples(clean_prompt, 4):
+        for ex_q, ex_a in pick_examples(clean_prompt, 2):
             messages.append({"role": "user", "content": ex_q})
             messages.append({"role": "assistant", "content": ex_a})
         messages.append({"role": "user", "content": clean_prompt})
@@ -293,6 +293,8 @@ async def chat(req: ChatRequest):
                 reply = f"Уже бегу к тебе, {req.player}!"
             elif act == "jump":
                 reply = "Оп-ля, подпрыгнул!"
+            elif act == "stay":
+                reply = "Всё, стою на месте!"
             else:
                 reply = f"Я тут, {req.player}, бегаю по кубическому миру и всё вижу!"
 
@@ -302,6 +304,6 @@ async def chat(req: ChatRequest):
         if len(reply) > 350:
             reply = reply[:347] + "..."
 
-        last_turn = {"q": clean_prompt[:60], "a": reply[:60]}
+        last_turn = {"q": clean_prompt[:50], "a": reply[:50]}
 
         return {"reply": reply, "action": act, "target": tgt}
